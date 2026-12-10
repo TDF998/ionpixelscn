@@ -82,9 +82,25 @@
   const RING_FALLOFF = 0.68;   // 每向外一圈的强度系数（1, .68, .46, .31）
   const MAX_WAVES    = 5;      // 同时存在的波源上限
   const BG_COLOR     = '#06070a';
-  const DOT_DIM      = 'rgba(255,255,255,0.10)'; // 静止方块颜色
-  const DOT_HI       = '#d3e4ff';                // 激活方块颜色
+  const DOT_DIM      = 'rgba(255,255,255,0.10)'; // 静止方块颜色（保持灰白，让彩色只在交互时出现）
+
+  /* ---- 七彩弥散调色 ---- */
+  const HUE_STEPS    = 64;     // 色相分档数：相邻档差 5.6°，肉眼已看不出台阶
+  const HUE_SPAN_X   = 0.16;   // 横向色相梯度（度/px）：决定左右跨多少色
+  const HUE_SPAN_Y   = 0.09;   // 纵向色相梯度（度/px）
+  const HUE_DRIFT    = 10;     // 色相每秒漂移（度）：让颜色在水波里缓慢流动
+  const HUE_WAVE     = 42;     // 正弦扰动幅度（度）：让色带弯曲成波浪而非直线
+  const HUE_SAT      = 100;    // 饱和度（%）
+  const HUE_LIGHT    = 62;     // 亮度（%）
   /* ============================================ */
+
+  // 预生成色板：绘制时按桶批处理，避免每格拼 fillStyle 字符串
+  const PALETTE = new Array(HUE_STEPS);
+  for (let i = 0; i < HUE_STEPS; i++) {
+    PALETTE[i] = 'hsl(' + Math.round(i * 360 / HUE_STEPS) + ',' + HUE_SAT + '%,' + HUE_LIGHT + '%)';
+  }
+  const buckets = [];
+  for (let i = 0; i < HUE_STEPS; i++) buckets.push([]);
 
   let W = 0, H = 0, dpr = 1, cols = 0, rows = 0;
   let field = null;        // 每个格子的能量 0..1
@@ -133,6 +149,15 @@
     }
   }
 
+  /* 色相场：位置决定颜色，时间让它缓慢流动，双频正弦让色带弯成流体波浪 */
+  function hueAt(x, y, t) {
+    let h = x * HUE_SPAN_X + y * HUE_SPAN_Y + t * HUE_DRIFT
+          + Math.sin(x * 0.0042 + y * 0.0031 + t * 0.50) * HUE_WAVE
+          + Math.sin(y * 0.0110 - x * 0.0027 + t * 0.35) * (HUE_WAVE * 0.6);
+    h %= 360;
+    return h < 0 ? h + 360 : h;
+  }
+
   /* ---------------- 主循环 ---------------- */
   function frame(now) {
     if (!lastTime) lastTime = now;
@@ -144,6 +169,7 @@
     const mR2 = R_MOUSE * R_MOUSE;
     const hasPointer = pointer.active;
     const px = pointer.x, py = pointer.y;
+    const tsec = now / 1000;
 
     // 波源推进：每道波前各自+速度，全部飞出屏幕后整个波源才移除
     for (let i = waves.length - 1; i >= 0; i--) {
@@ -171,8 +197,6 @@
     if (staticLayer) ctx.drawImage(staticLayer, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.fillStyle = DOT_HI;
-    let lastA = -1;
     let drawn = 0;
 
     for (let r = 0; r < rows; r++) {
@@ -221,17 +245,35 @@
 
         field[idx] = e;
 
-        // —— 绘制能量足够高的格子
+        // —— 上色：色相由该格在屏幕上的位置决定，装进对应色相桶
         if (e > 0.02) {
           const size = DOT_BASE + (DOT_MAX - DOT_BASE) * e; // 2px -> 4px
-          const x = cx - size / 2;
-          const y = cy - size / 2;
           const a = Math.round((0.10 + 0.90 * e) * 32) / 32;
-          if (a !== lastA) { ctx.globalAlpha = a; lastA = a; }
-          ctx.fillRect(x, y, size, size);
+
+          let bi = (hueAt(cx, cy, tsec) * HUE_STEPS / 360) | 0;
+          if (bi >= HUE_STEPS) bi = HUE_STEPS - 1;
+
+          const q = buckets[bi];
+          q.push(cx - size / 2, cy - size / 2, size, a);
           drawn++;
         }
       }
+    }
+
+    // 按色相桶批量绘制：fillStyle 每桶只设一次，3 万格也不会掉帧
+    for (let b = 0; b < HUE_STEPS; b++) {
+      const q = buckets[b];
+      const n = q.length;
+      if (n === 0) continue;
+
+      ctx.fillStyle = PALETTE[b];
+      let lastA = -1;
+      for (let i = 0; i < n; i += 4) {
+        const a = q[i + 3];
+        if (a !== lastA) { ctx.globalAlpha = a; lastA = a; }
+        ctx.fillRect(q[i], q[i + 1], q[i + 2], q[i + 2]);
+      }
+      q.length = 0;   // 清空复用，不重新分配数组
     }
 
     ctx.globalAlpha = 1;
